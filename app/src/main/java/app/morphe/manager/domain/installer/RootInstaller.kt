@@ -244,6 +244,7 @@ class RootInstaller(
                 // next process inherits the patched APK view
                 execute(
                     replaceOtherMountsCommand(patchedAPK, stockPath) + "; " +
+                            splitBindMountCommands(packageName) +
                             frameworkWatcherCommand(packageName, "watch") + "; " +
                             moduleStatusCommand(packageName, "Mounted the patched APK in Morphe") + "; " +
                             forceStop + "; " +
@@ -268,11 +269,11 @@ class RootInstaller(
                 ?: return@withContext
             val stockPath = stockAPK.shellQuote()
             val removeRedirect = noMountBin()?.let { nm -> noMountRemoveCommand(nm.shellQuote(), stockPath) + "; " }.orEmpty()
-            val removeSplitRedirects = noMountBin()?.let { nm -> splitRedirectRemovalCommands(packageName, nm.shellQuote()) }.orEmpty()
+            val removeSplitMounts = splitUnmountCommands(packageName, noMountBin()?.shellQuote())
 
             // Force-stop the app so it restarts clean without the unmounted patched APK.
             execute(
-                removeRedirect + removeSplitRedirects +
+                removeRedirect + removeSplitMounts +
                         unmountBindCommands(stockPath) + "; " +
                         frameworkWatcherCommand(packageName, "stop") + "; " +
                         moduleStatusCommand(packageName, "Unmounted in Morphe until the next boot") + "; " +
@@ -600,12 +601,30 @@ class RootInstaller(
         }
     }
 
-    // Lifts the redirects of the patched config splits, so the app reads the stock ones again.
-    private suspend fun splitRedirectRemovalCommands(packageName: String, nm: String): String {
+    // Bind-mounts each patched config split over the stock one, where NoMount is not the mount, with
+    // the same machinery as the base APK. Empty when the build ships no patched split.
+    private suspend fun splitBindMountCommands(packageName: String): String {
+        val redirects = resolvedSplitRedirects(packageName)
+        if (redirects.isEmpty()) return ""
+        return redirects.joinToString("; ", postfix = "; ") { [splitPath, patchedApk] ->
+            val stock = splitPath.shellQuote()
+            val patched = patchedApk.shellQuote()
+            "chcon u:object_r:apk_data_file:s0 $patched 2>/dev/null; " +
+                    unmountBindCommands(stock) + "; " +
+                    "mount -o bind $patched $stock; " +
+                    mountInZygoteNamespacesCommand(patchedApk, stock) + "; " +
+                    replaceOtherMountsCommand(patchedApk, stock)
+        }
+    }
+
+    // Lifts each patched config split, both a NoMount redirect and a bind mount, so the app reads the
+    // stock ones again. Empty when the build ships no patched split.
+    private suspend fun splitUnmountCommands(packageName: String, nm: String?): String {
         val redirects = resolvedSplitRedirects(packageName)
         if (redirects.isEmpty()) return ""
         return redirects.joinToString("; ", postfix = "; ") { [splitPath, _] ->
-            noMountRemoveCommand(nm, splitPath.shellQuote())
+            val stock = splitPath.shellQuote()
+            (nm?.let { noMountRemoveCommand(it, stock) + "; " }.orEmpty()) + unmountBindCommands(stock)
         }
     }
 

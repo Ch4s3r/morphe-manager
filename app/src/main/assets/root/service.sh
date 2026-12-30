@@ -281,6 +281,55 @@ detach_from_play_store() {
   esac
 }
 
+# The installed paths of the config splits the module keeps a patched copy of, resolved through
+# PackageManager, so the watcher can lift their bind mounts before a package scan.
+resolve_split_paths() {
+  split_mounts="$module_dir/split-mounts.txt"
+  [ -f "$split_mounts" ] || return 0
+  tab="$(printf '\t')"
+  while IFS="$tab" read -r split_name patched_name; do
+    [ -n "$split_name" ] || continue
+    pm path "$package_name" 2>/dev/null | grep -F "$split_name" | head -n 1 | sed 's/package://g'
+  done < "$split_mounts"
+}
+
+# Bind-mounts each patched config split over the stock one, where NoMount is unavailable. The same
+# machinery as the base APK, reusing the helpers that read the globals, which are restored after.
+bind_mount_splits() {
+  split_mounts="$module_dir/split-mounts.txt"
+  [ -f "$split_mounts" ] || return 0
+  saved_base_path="$base_path"
+  saved_stock_path="$stock_path"
+  tab="$(printf '\t')"
+  while IFS="$tab" read -r split_name patched_name; do
+    [ -n "$split_name" ] && [ -n "$patched_name" ] || continue
+    patched="$module_dir/$patched_name"
+    if [ ! -f "$patched" ]; then
+      log_msg "Missing patched split: $patched_name"
+      continue
+    fi
+    split_path="$(pm path "$package_name" 2>/dev/null | grep -F "$split_name" | head -n 1 | sed 's/package://g')"
+    if [ -z "$split_path" ]; then
+      log_msg "Split not found for mount: $split_name"
+      continue
+    fi
+    base_path="$patched"
+    stock_path="$split_path"
+    chcon u:object_r:apk_data_file:s0 "$patched" 2>> "$log"
+    unmount_from_zygote_namespaces
+    lift_layers /proc/self/mountinfo umount -l "$stock_path"
+    if mount -o bind "$patched" "$split_path" 2>> "$log"; then
+      mount_in_zygote_namespaces
+      replace_other_mounts
+      log_msg "Bind mounted patched split over $split_path"
+    else
+      log_msg "Failed to bind mount patched split over $split_path"
+    fi
+  done < "$split_mounts"
+  base_path="$saved_base_path"
+  stock_path="$saved_stock_path"
+}
+
 mount_patched() {
   log_msg "base_path: $base_path"
   log_msg "stock_path: $stock_path"
@@ -325,6 +374,7 @@ mount_patched() {
   fi
   mount_in_zygote_namespaces
   replace_other_mounts
+  bind_mount_splits
   detach_from_play_store
   set_status "Mounted the patched v$version at boot"
 }
@@ -365,6 +415,8 @@ watch_framework_restarts() {
   stop_other_watchers
   log_msg "Watching for framework restarts"
   system_server="$(pidof system_server)"
+  # Cached so the patched splits can be lifted before a package scan, when pm may not answer yet.
+  split_lift_paths="$(resolve_split_paths)"
   inotifyd - /dev/socket 2>> "$log" | {
     # inotifyd only notices the reader is gone on the next event, so it is stopped with it
     trap 'pkill -P $$ -f "inotifyd - /dev/socket"' EXIT
@@ -374,7 +426,10 @@ watch_framework_restarts() {
         *n*) ;;
         *) continue ;;
       esac
-      lift_layers /proc/self/mountinfo umount -l "$stock_path"
+      for lift_path in $stock_path $split_lift_paths; do
+        stock_path="$lift_path"
+        lift_layers /proc/self/mountinfo umount -l "$stock_path"
+      done
       log_msg "Framework restarted, lifted the patched APK before the package scan"
       # A module disabled or removed in the root manager only goes at the next boot, and the app
       # stays on the stock APK until then
@@ -385,6 +440,7 @@ watch_framework_restarts() {
       system_server="$(pidof system_server)"
       find_stock
       mount_patched
+      split_lift_paths="$(resolve_split_paths)"
       am force-stop "$package_name"
     done
     log_msg "Stopped watching for framework restarts"
