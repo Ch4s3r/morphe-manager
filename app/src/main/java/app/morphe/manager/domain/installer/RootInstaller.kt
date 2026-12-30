@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.util.Log
 import app.morphe.manager.domain.apk.PM
 import app.morphe.manager.domain.manager.PreferencesManager
+import app.morphe.manager.patcher.split.PatchedSplitBuilder
 import app.morphe.manager.patcher.split.SplitApkInspector
 import app.morphe.manager.util.PLAY_STORE_INSTALLER_PACKAGE
 import app.morphe.patcher.apk.SplitArchive
@@ -211,6 +212,7 @@ class RootInstaller(
             if (redirected) {
                 execute(
                     moduleStatusCommand(packageName, "Redirected the patched APK in Morphe with NoMount") + "; " +
+                            splitRedirectCommands(packageName, nm!!) +
                             forceStop + "; " +
                             detachCommand(packageName) + "; " +
                             recompileCommand(packageName)
@@ -266,10 +268,11 @@ class RootInstaller(
                 ?: return@withContext
             val stockPath = stockAPK.shellQuote()
             val removeRedirect = noMountBin()?.let { nm -> noMountRemoveCommand(nm.shellQuote(), stockPath) + "; " }.orEmpty()
+            val removeSplitRedirects = noMountBin()?.let { nm -> splitRedirectRemovalCommands(packageName, nm.shellQuote()) }.orEmpty()
 
             // Force-stop the app so it restarts clean without the unmounted patched APK.
             execute(
-                removeRedirect +
+                removeRedirect + removeSplitRedirects +
                         unmountBindCommands(stockPath) + "; " +
                         frameworkWatcherCommand(packageName, "stop") + "; " +
                         moduleStatusCommand(packageName, "Unmounted in Morphe until the next boot") + "; " +
@@ -437,6 +440,17 @@ class RootInstaller(
             emptyMap()
         }
 
+        // A split app loads its native libraries from the config split that holds them, which a mount
+        // over base.apk alone never reaches. Each split whose libraries the patch changed gets a
+        // patched copy, built here so its slow copy is staged with the rest and deleted after.
+        val patchedSplitSources = buildPatchedSplits(
+            patchedAPK,
+            installedStockInfo?.applicationInfo?.splitSourceDirs.orEmpty()
+        )
+        val patchedSplitApks = patchedSplitSources.keys.associateWith {
+            "$modulePath/$packageName$PATCHED_SPLIT_INFIX$it"
+        }
+
         val placeholders = mapOf(
             "__PKG_NAME__" to packageName,
             "__MANAGER_PKG__" to app.packageName,
@@ -459,15 +473,25 @@ class RootInstaller(
             emptyMap()
         }
         val noMountFile = NO_MOUNT_MARKER to noMountMarker(prefs.noMountOnly.get())
-        val textFiles = (moduleFiles + stockPathsFile + noMountFile).mapKeys { [name, _] -> "$modulePath/$name" }
+        val splitMountsFile = if (patchedSplitApks.isNotEmpty()) {
+            mapOf(SPLIT_MOUNTS_FILE to patchedSplitApks.entries.joinToString("\n", postfix = "\n") { [splitName, target] ->
+                "$splitName\t${File(target).name}"
+            })
+        } else {
+            emptyMap()
+        }
+        val textFiles = (moduleFiles + stockPathsFile + noMountFile + splitMountsFile).mapKeys { [name, _] -> "$modulePath/$name" }
         val patchedModuleApk = "$modulePath/$packageName.apk"
         val apkPaths = listOfNotNull(patchedModuleApk, stockModuleApk.takeIf { stockModuleApkWritten }) +
-                stockSplitApks.values
+                stockSplitApks.values + patchedSplitApks.values
 
         try {
             stageModuleFiles(modulePath, textFiles)
             stockCopy?.let { stageCopy(it.absolutePath, stockModuleApk, "Stock APK doesn't exist") }
             stockSplitApks.forEach { [source, target] -> stageCopy(source, target, "Stock split APK doesn't exist") }
+            patchedSplitApks.forEach { [splitName, target] ->
+                stageCopy(patchedSplitSources.getValue(splitName).absolutePath, target, "Patched split APK doesn't exist")
+            }
             stageCopy(patchedAPK.absolutePath, patchedModuleApk, "File doesn't exist")
             setStagedFilePermissions(
                 apkPaths = apkPaths,
@@ -479,12 +503,19 @@ class RootInstaller(
             // Nothing is switched in yet, so the previous module stays as it was without the staged copies
             withContext(NonCancellable) { execute("rm -f ${modulePath.shellQuote()}/*.tmp") }
             throw e
+        } finally {
+            patchedSplitSources.values.forEach { it.delete() }
         }
         commitStaged(textFiles.keys + apkPaths)
 
         // Splits of the version staged before would not install beside this one
-        val staleSplits = moduleStockSplits(packageName) - stockSplitApks.values.toSet()
+        val staleSplits = (moduleStockSplits(packageName) - stockSplitApks.values.toSet()) +
+                (modulePatchedSplits(packageName) - patchedSplitApks.values.toSet())
         if (staleSplits.isNotEmpty()) execute("rm -f ${staleSplits.joinToString(" ") { it.shellQuote() }}")
+        // The manifest of a build with no patched split would otherwise redirect over stale copies
+        if (patchedSplitApks.isEmpty()) {
+            execute("rm -f ${"$modulePath/$SPLIT_MOUNTS_FILE".shellQuote()}")
+        }
     }
 
     /** The split APKs of the stock app the module of [packageName] keeps beside its stock APK. */
@@ -492,6 +523,90 @@ class RootInstaller(
         val prefix = "$MODULES_PATH/${moduleId(packageName)}/$packageName$STOCK_SPLIT_INFIX"
         return execute($$"""for f in $${prefix.shellQuote()}*.apk; do [ -f "$f" ] && echo "$f"; done""")
             .out.filter { it.isNotBlank() }
+    }
+
+    /** The patched copies of config splits the module of [packageName] keeps to redirect over them. */
+    private suspend fun modulePatchedSplits(packageName: String): List<String> {
+        val prefix = "$MODULES_PATH/${moduleId(packageName)}/$packageName$PATCHED_SPLIT_INFIX"
+        return execute($$"""for f in $${prefix.shellQuote()}*.apk; do [ -f "$f" ] && echo "$f"; done""")
+            .out.filter { it.isNotBlank() }
+    }
+
+    /**
+     * Builds a patched copy of each installed config split in [splitPaths] whose native libraries
+     * [patchedAPK] changed: the stock split with its libraries swapped for the patched ones, keyed by
+     * the split's installed file name. Read straight through the mount, so the caller stages the
+     * copies and deletes them after.
+     */
+    private suspend fun buildPatchedSplits(
+        patchedAPK: File,
+        splitPaths: List<String>
+    ): Map<String, File> = withContext(Dispatchers.IO) {
+        val built = linkedMapOf<String, File>()
+        try {
+            for (splitPath in splitPaths) {
+                val stockCopy = copyStockForApp(splitPath)
+                try {
+                    if (!PatchedSplitBuilder.hasPatchedNativeLibs(stockCopy, patchedAPK)) continue
+                    val output = File.createTempFile("patched-split-", ".apk", app.cacheDir)
+                    try {
+                        PatchedSplitBuilder.build(stockCopy, patchedAPK, output)
+                    } catch (e: Throwable) {
+                        output.delete()
+                        throw e
+                    }
+                    built[File(splitPath).name] = output
+                } finally {
+                    stockCopy.delete()
+                }
+            }
+        } catch (e: Throwable) {
+            built.values.forEach { it.delete() }
+            throw e
+        }
+        built
+    }
+
+    /**
+     * The config splits whose native libraries the patch changed, as the installed split file name
+     * mapped to the module path of the patched copy that redirects over it.
+     */
+    private suspend fun resolvedSplitRedirects(packageName: String): List<Pair<String, String>> {
+        val manifest = "$MODULES_PATH/${moduleId(packageName)}/$SPLIT_MOUNTS_FILE"
+        val targets = execute("cat ${manifest.shellQuote()} 2>/dev/null").out
+            .filter { it.isNotBlank() }
+            .mapNotNull { line -> line.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] } }
+        if (targets.isEmpty()) return emptyList()
+
+        val modulePath = "$MODULES_PATH/${moduleId(packageName)}"
+        val splitPaths = pm.getPackageInfo(packageName)?.applicationInfo?.splitSourceDirs.orEmpty()
+        return targets.mapNotNull { [splitName, patchedApk] ->
+            splitPaths.firstOrNull { File(it).name == splitName }?.let { it to "$modulePath/$patchedApk" }
+        }
+    }
+
+    // Redirects the patched config splits in the kernel, so their patched native libraries load in
+    // place of the stock ones. Empty when the build ships no patched split. Added to the base
+    // redirect, so it only runs where NoMount is the mount.
+    private suspend fun splitRedirectCommands(packageName: String, nm: String): String {
+        val redirects = resolvedSplitRedirects(packageName)
+        if (redirects.isEmpty()) return ""
+        return redirects.joinToString("; ", postfix = "; ") { [splitPath, patchedApk] ->
+            val stock = splitPath.shellQuote()
+            val patched = patchedApk.shellQuote()
+            "chcon u:object_r:apk_data_file:s0 $patched 2>/dev/null; " +
+                    noMountRemoveCommand(nm, stock) + "; " +
+                    "$nm rule add $NO_MOUNT_SCOPE $stock $patched"
+        }
+    }
+
+    // Lifts the redirects of the patched config splits, so the app reads the stock ones again.
+    private suspend fun splitRedirectRemovalCommands(packageName: String, nm: String): String {
+        val redirects = resolvedSplitRedirects(packageName)
+        if (redirects.isEmpty()) return ""
+        return redirects.joinToString("; ", postfix = "; ") { [splitPath, _] ->
+            noMountRemoveCommand(nm, splitPath.shellQuote())
+        }
     }
 
     /** The package info of a stock APK, or of the base module of a split archive. */
@@ -985,6 +1100,12 @@ class RootInstaller(
 
         // Between the package name and the split's own file name, so no split reads as the stock APK
         private const val STOCK_SPLIT_INFIX = "-stock-"
+
+        // Between the package name and the split's own file name, naming the patched copy of a split
+        private const val PATCHED_SPLIT_INFIX = "-patched-"
+
+        /** Maps each installed config split file name to the patched split the module redirects over it. */
+        private const val SPLIT_MOUNTS_FILE = "split-mounts.txt"
         /** Holds "1" when the module may only redirect with NoMount and never falls back to a bind mount. */
         private const val NO_MOUNT_MARKER = "nomount-only"
 

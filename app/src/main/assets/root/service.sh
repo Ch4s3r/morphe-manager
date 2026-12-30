@@ -213,6 +213,36 @@ nomount_only() {
   [ "$(cat "$module_dir/nomount-only" 2>/dev/null)" = 1 ]
 }
 
+# Redirects each patched config split over the stock one, so an app that loads its native libraries
+# from a split gets the patched ones. The manifest pairs the installed split's file name with the
+# patched copy the module keeps. NoMount only, so it rides on the base redirect.
+redirect_split_libs() {
+  split_mounts="$module_dir/split-mounts.txt"
+  [ -f "$split_mounts" ] || return 0
+  tab="$(printf '\t')"
+  while IFS="$tab" read -r split_name patched_name; do
+    [ -n "$split_name" ] && [ -n "$patched_name" ] || continue
+    patched="$module_dir/$patched_name"
+    if [ ! -f "$patched" ]; then
+      log_msg "Missing patched split: $patched_name"
+      continue
+    fi
+    split_path="$(pm path "$package_name" 2>/dev/null | grep -F "$split_name" | head -n 1 | sed 's/package://g')"
+    if [ -z "$split_path" ]; then
+      log_msg "Split not found for redirect: $split_name"
+      continue
+    fi
+    chcon u:object_r:apk_data_file:s0 "$patched" 2>> "$log"
+    "$nm_bin" rule del $nomount_scope "$split_path" 2>/dev/null
+    "$nm_bin" rule del "$split_path" 2>/dev/null
+    if "$nm_bin" rule add $nomount_scope "$split_path" "$patched" 2>> "$log"; then
+      log_msg "Redirected patched split over $split_path"
+    else
+      log_msg "Failed to redirect patched split over $split_path"
+    fi
+  done < "$split_mounts"
+}
+
 # Redirects the stock path to the patched APK in the kernel, which no mount table shows and no
 # root manager unmounts from an app. The stock APK post-fs-data may have mounted is lifted first.
 redirect_patched() {
@@ -231,6 +261,7 @@ redirect_patched() {
     log_msg "NoMount redirect failed, bind mounting instead"
     return 1
   fi
+  redirect_split_libs
   log_msg "Redirected with NoMount"
 }
 
