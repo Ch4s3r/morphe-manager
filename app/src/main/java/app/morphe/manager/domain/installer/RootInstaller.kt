@@ -446,7 +446,7 @@ class RootInstaller(
         // patched copy, built here so its slow copy is staged with the rest and deleted after.
         val patchedSplitSources = buildPatchedSplits(
             patchedAPK,
-            installedStockInfo?.applicationInfo?.splitSourceDirs.orEmpty()
+            installedStockInfo?.applicationInfo?.splitSourceDirs.orEmpty().toList()
         )
         val patchedSplitApks = patchedSplitSources.keys.associateWith {
             "$modulePath/$packageName$PATCHED_SPLIT_INFIX$it"
