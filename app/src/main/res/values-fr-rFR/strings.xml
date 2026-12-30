@@ -442,8 +442,8 @@ L'application patchée ne s'installera pas ici. Choisissez plutôt un APK compil
     <string name="home_dialog_unsupported_version_build_mismatch_description">Il s\'agit d\'un build différent de la même version. Les patchs nécessitent un build spécifique</string>
     <string name="home_dialog_wrong_package_title">Mauvais paquet sélectionné</string>
     <string name="home_dialog_wrong_package_description">L\'APK sélectionné ne correspond pas à l\'application que vous aviez l\'intention de patcher</string>
-    <string name="home_dialog_expected_package">Package attendu</string>
-    <string name="home_dialog_selected_package">Package sélectionné</string>
+    <string name="home_dialog_expected_package">Paquet attendu</string>
+    <string name="home_dialog_selected_package">Paquet sélectionné</string>
     <string name="home_outdated_patches_dialog_title">Les patchs peuvent être obsolètes</string>
     <string name="home_outdated_patches_dialog_message">De nouveaux patchs sont disponibles mais pas encore téléchargés</string>
     <string name="home_outdated_patches_dialog_warning">Le patching avec des patchs obsolètes peut rendre l\'application inutilisable</string>
@@ -663,7 +663,7 @@ Restaurer remet la version patchée. Désactive les mises à jour automatiques p
     <string name="patcher_field_failed_patch">Échec du patch</string>
     <string name="patcher_field_source">Source</string>
     <string name="patcher_field_split">APK fractionné</string>
-    <string name="patcher_field_manager">Gestionnaire</string>
+    <string name="patcher_field_manager">Manager</string>
     <string name="patcher_field_runtime">Temps d\'exécution</string>
     <!-- Native code libraries (.so files) packed inside the APK -->
     <string name="patcher_field_libraries">Bibliothèques</string>
@@ -710,7 +710,7 @@ Restaurer remet la version patchée. Désactive les mises à jour automatiques p
     <string name="patcher_conflict_title">Paquet en conflit</string>
     <string name="patcher_conflict_hint">L\'application installée est signée avec une clé différente, Android ne peut donc pas la mettre à jour. Désinstallez-la d\'abord. Cela effacera ses données</string>
     <!-- "%1$s" is where the setting is, such as "Settings > Signing key", built from the names on those screens. -->
-    <string name="patcher_conflict_other_key_hint">L\'application installée semble déjà patchée, mais avec une clé de signature différente. Pour conserver ses données, importez cette clé dans %1$s et patchez à nouveau. Sans la clé, désinstallez d\'abord l\'application. Cela efface ses données</string>
+    <string name="patcher_conflict_other_key_hint">L\'application installée semble déjà avoir été patchée, mais avec une clé de signature différente. Pour conserver ses données, importez cette clé dans %1$s puis patchez à nouveau. Sans la clé, désinstallez d\'abord l\'application. Cela effacera ses données</string>
     <string name="patcher_conflict_newer_hint">Android ne peut pas remplacer l\'application installée par une version plus ancienne. Patchez la même version ou une version plus récente pour conserver ses données, ou désinstallez-la d\'abord</string>
     <string name="patcher_conflict_key_installed">Clé installée</string>
     <!-- The patched APK is for another kind of device, such as TV or Wear OS, so it may not start on this one -->
@@ -1455,7 +1455,7 @@ Détails : %2$s"</string>
     <string name="settings_about_section_help">Aide</string>
     <string name="credits_prior_development">Développements antérieurs</string>
     <!-- Names which part of Morphe the About dialog is about, under the name "Morphe". The patched apps say "Patches" in the same place -->
-    <string name="about_component">Gestionnaire</string>
+    <string name="about_component">Manager</string>
     <string name="about_update_available">Mise à jour disponible : %s</string>
     <string name="about_up_to_date">À jour</string>
     <string name="about_links">Liens officiels</string>
