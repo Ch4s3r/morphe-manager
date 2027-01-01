@@ -213,6 +213,21 @@ nomount_only() {
   [ "$(cat "$module_dir/nomount-only" 2>/dev/null)" = 1 ]
 }
 
+# Resolves a config split's installed path from the base APK's install directory, where Android
+# keeps every split of a package alongside base.apk. find_stock resolves that directory even early
+# at boot, when PackageManager has not answered `pm path` yet, so deriving the split path from it
+# avoids the split lookup racing the package scan. Falls back to `pm path` if the split is not where
+# it is expected, such as after a store update that moved the install directory.
+resolve_installed_split() {
+  install_dir="$1"
+  wanted_split="$2"
+  if [ -n "$install_dir" ] && [ -f "$install_dir/$wanted_split" ]; then
+    echo "$install_dir/$wanted_split"
+    return
+  fi
+  pm path "$package_name" 2>/dev/null | grep -F "$wanted_split" | head -n 1 | sed 's/package://g'
+}
+
 # Redirects each patched config split over the stock one, so an app that loads its native libraries
 # from a split gets the patched ones. The manifest pairs the installed split's file name with the
 # patched copy the module keeps. NoMount only, so it rides on the base redirect.
@@ -227,7 +242,7 @@ redirect_split_libs() {
       log_msg "Missing patched split: $patched_name"
       continue
     fi
-    split_path="$(pm path "$package_name" 2>/dev/null | grep -F "$split_name" | head -n 1 | sed 's/package://g')"
+    split_path="$(resolve_installed_split "$(dirname "$stock_path")" "$split_name")"
     if [ -z "$split_path" ]; then
       log_msg "Split not found for redirect: $split_name"
       continue
@@ -289,7 +304,7 @@ resolve_split_paths() {
   tab="$(printf '\t')"
   while IFS="$tab" read -r split_name patched_name; do
     [ -n "$split_name" ] || continue
-    pm path "$package_name" 2>/dev/null | grep -F "$split_name" | head -n 1 | sed 's/package://g'
+    resolve_installed_split "$(dirname "$stock_path")" "$split_name"
   done < "$split_mounts"
 }
 
@@ -300,6 +315,7 @@ bind_mount_splits() {
   [ -f "$split_mounts" ] || return 0
   saved_base_path="$base_path"
   saved_stock_path="$stock_path"
+  install_dir="$(dirname "$stock_path")"
   tab="$(printf '\t')"
   while IFS="$tab" read -r split_name patched_name; do
     [ -n "$split_name" ] && [ -n "$patched_name" ] || continue
@@ -308,7 +324,7 @@ bind_mount_splits() {
       log_msg "Missing patched split: $patched_name"
       continue
     fi
-    split_path="$(pm path "$package_name" 2>/dev/null | grep -F "$split_name" | head -n 1 | sed 's/package://g')"
+    split_path="$(resolve_installed_split "$install_dir" "$split_name")"
     if [ -z "$split_path" ]; then
       log_msg "Split not found for mount: $split_name"
       continue
